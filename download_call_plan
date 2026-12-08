@@ -1,0 +1,172 @@
+(async function iniciarColetorPaginado() {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const grid = document.querySelector('[data-id="grid-container"]');
+
+    if (!grid) {
+        alert("Grade [data-id='grid-container'] não encontrada na tela.");
+        return;
+    }
+
+    // Remove painel anterior se já existir
+    document.getElementById("painel-extrator-csv")?.remove();
+
+    const headers = Array.from(grid.querySelectorAll('[role="columnheader"]'))
+        .map(h => h.innerText.trim())
+        .filter(t => t && t !== "Select All" && t !== "Selecionar tudo");
+
+    const registrosUnicos = new Map();
+
+    function acharContainerRolavel(el) {
+        const candidatos = [el, ...el.querySelectorAll("div")];
+        return candidatos.find(d => d.scrollHeight > d.clientHeight + 20 && getComputedStyle(d).overflowY !== "hidden") || el;
+    }
+
+    function lerLinhasVisiveis(gridAtual) {
+        const rows = Array.from(gridAtual.querySelectorAll('[role="row"]'));
+        let novas = 0;
+
+        for (const row of rows) {
+            if (row.querySelector('[role="columnheader"]')) continue;
+
+            const celulas = Array.from(row.querySelectorAll('[role="gridcell"]'))
+                .map(c => c.innerText.trim());
+
+            if (celulas.length === 0) continue;
+            while (celulas.length > headers.length) celulas.shift();
+
+            if (!celulas.some(v => v !== "")) continue;
+
+            const chave = row.getAttribute("row-id")
+                || row.getAttribute("data-id")
+                || celulas.join("||");
+
+            if (!registrosUnicos.has(chave)) {
+                registrosUnicos.set(chave, celulas);
+                novas++;
+            }
+        }
+        return novas;
+    }
+
+    async function varrerPaginaInteira() {
+        const gridAtual = document.querySelector('[data-id="grid-container"]');
+        if (!gridAtual) {
+            atualizarStatus("Erro: grade sumiu da tela.");
+            return;
+        }
+
+        btnCapturar.disabled = true;
+        btnBaixar.disabled = true;
+
+        const scroller = acharContainerRolavel(gridAtual);
+        scroller.scrollTop = 0;
+        await sleep(350);
+
+        let tentativasSemNovidade = 0;
+        const passo = Math.max(200, Math.floor(scroller.clientHeight * 0.7));
+
+        while (tentativasSemNovidade < 3) {
+            lerLinhasVisiveis(gridAtual);
+            atualizarStatus(`Lendo página... Total acumulado: ${registrosUnicos.size} linhas`);
+
+            const antes = scroller.scrollTop;
+            scroller.scrollTop += passo;
+            await sleep(350);
+
+            lerLinhasVisiveis(gridAtual);
+
+            if (Math.abs(scroller.scrollTop - antes) < 5) {
+                tentativasSemNovidade++;
+            } else {
+                tentativasSemNovidade = 0;
+            }
+        }
+
+        scroller.scrollTop = 0;
+        btnCapturar.disabled = false;
+        btnBaixar.disabled = false;
+        atualizarStatus(`Página lida! Acumulado: ${registrosUnicos.size} linhas. Avance a página lá embaixo e clique em "+ Ler esta página".`);
+    }
+
+    function baixarCSV() {
+        const dados = Array.from(registrosUnicos.values());
+        if (dados.length === 0) {
+            alert("Nenhuma linha coletada ainda.");
+            return;
+        }
+
+        const csvLinhas = [
+            headers.map(h => `"${h.replace(/"/g, '""')}"`).join(";"),
+            ...dados.map(row =>
+                row.map(val => `"${String(val).replace(/"/g, '""').replace(/\r?\n|\r/g, " ")}"`).join(";")
+            )
+        ];
+
+        const blob = new Blob(["\uFEFF" + csvLinhas.join("\n")], { type: "text/csv;charset=utf-8;" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `Call_Plans_Completo_${new Date().toISOString().slice(0, 10)}.csv`;
+        link.click();
+
+        painel.remove();
+        console.log(`CSV finalizado com ${dados.length} linhas únicas!`);
+    }
+
+    // Painel agora nasce no TOPO CENTRALIZADO e pode ser arrastado pelo mouse
+    const painel = document.createElement("div");
+    painel.id = "painel-extrator-csv";
+    painel.style.cssText = `
+        position: fixed; top: 14px; left: calc(50% - 165px); z-index: 999999;
+        background: #1e293b; color: #f8fafc; padding: 12px 15px;
+        border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+        font-family: system-ui, sans-serif; font-size: 13px; width: 330px;
+        user-select: none;
+    `;
+
+    painel.innerHTML = `
+        <div id="cabecalho-arrastavel" style="font-weight:700; margin-bottom:6px; cursor:move; display:flex; justify-content:space-between; align-items:center;" title="Clique e arraste para mover">
+            <span>⠿ Coletor de Grade CSV</span>
+            <span style="font-size:11px; font-weight:400; color:#94a3b8;">(arraste aqui)</span>
+        </div>
+        <div id="status-extrator" style="margin-bottom:10px; line-height:1.4; color:#cbd5e1;">Iniciando leitura...</div>
+        <div style="display:flex; gap:8px;">
+            <button id="btn-ler-pag" style="flex:1; padding:7px 10px; border:none; border-radius:6px; background:#3b82f6; color:white; cursor:pointer; font-weight:600;">+ Ler esta página</button>
+            <button id="btn-baixar-csv" style="flex:1; padding:7px 10px; border:none; border-radius:6px; background:#10b981; color:white; cursor:pointer; font-weight:600;">Baixar CSV</button>
+            <button id="btn-fechar-ext" style="padding:7px 10px; border:none; border-radius:6px; background:#475569; color:white; cursor:pointer;">✕</button>
+        </div>
+    `;
+    document.body.appendChild(painel);
+
+    // Lógica para arrastar o painel com o mouse
+    const barraMover = document.getElementById("cabecalho-arrastavel");
+    let arrastando = false, offsetX = 0, offsetY = 0;
+
+    barraMover.addEventListener("mousedown", (e) => {
+        arrastando = true;
+        const rect = painel.getBoundingClientRect();
+        offsetX = e.clientX - rect.left;
+        offsetY = e.clientY - rect.top;
+    });
+
+    document.addEventListener("mousemove", (e) => {
+        if (!arrastando) return;
+        painel.style.left = `${Math.max(0, e.clientX - offsetX)}px`;
+        painel.style.top = `${Math.max(0, e.clientY - offsetY)}px`;
+    });
+
+    document.addEventListener("mouseup", () => { arrastando = false; });
+
+    const statusEl = document.getElementById("status-extrator");
+    const btnCapturar = document.getElementById("btn-ler-pag");
+    const btnBaixar = document.getElementById("btn-baixar-csv");
+
+    function atualizarStatus(msg) {
+        statusEl.textContent = msg;
+    }
+
+    btnCapturar.onclick = varrerPaginaInteira;
+    btnBaixar.onclick = baixarCSV;
+    document.getElementById("btn-fechar-ext").onclick = () => painel.remove();
+
+    await varrerPaginaInteira();
+})();
