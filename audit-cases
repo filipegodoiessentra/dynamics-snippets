@@ -1,0 +1,512 @@
+(function criarAppAuditoria() {
+  if (document.getElementById("d365-audit-app")) {
+    document.getElementById("d365-audit-app").remove();
+  }
+
+  const baseUrl = window.location.origin + "/api/data/v9.2";
+  const appId = new URLSearchParams(window.location.search).get("appid");
+  const hoje = new Date().toISOString().split("T")[0];
+  let casosDia = [];
+  let dadosAuditados = [];
+  let filtroAtual = "TODOS";
+  let nomeAgenteAtual = "";
+
+  const regexDescarte = /comunicado|pesquisa|reforma tribut|new case opened|cota[çc][aã]o cancelada/i;
+
+  const container = document.createElement("div");
+  container.id = "d365-audit-app";
+  container.innerHTML = `
+    <style>
+      #d365-audit-app {
+        position: fixed; top: 20px; right: 20px; width: 1080px; max-width: 96vw;
+        max-height: 90vh; background: #ffffff; color: #1f2937; z-index: 999999;
+        border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.3);
+        font-family: 'Segoe UI', system-ui, sans-serif; display: flex; flex-direction: column;
+        border: 1px solid #d1d5db; overflow: hidden; font-size: 13px;
+      }
+      .da-header {
+        background: #0f172a; color: #fff; padding: 12px 16px;
+        display: flex; justify-content: space-between; align-items: center;
+      }
+      .da-header h3 { margin: 0; font-size: 15px; font-weight: 600; }
+      .da-close {
+        background: #334155; color: #fff; border: none; border-radius: 6px;
+        padding: 4px 10px; cursor: pointer; font-weight: bold;
+      }
+      .da-close:hover { background: #ef4444; }
+      .da-controls {
+        padding: 12px 16px; background: #f8fafc; border-bottom: 1px solid #e2e8f0;
+        display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+      }
+      .da-controls input, .da-controls select {
+        padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;
+      }
+      .da-btn {
+        background: #2563eb; color: #fff; border: none; border-radius: 6px;
+        padding: 7px 14px; cursor: pointer; font-weight: 600; font-size: 13px;
+        text-decoration: none; display: inline-block;
+      }
+      .da-btn:hover { background: #1d4ed8; }
+      .da-btn-sec { background: #475569; }
+      .da-btn-sec:hover { background: #334155; }
+      .da-btn-sm { padding: 4px 8px; font-size: 11px; }
+      .da-actions { display: flex; gap: 5px; white-space: nowrap; }
+      .da-kpis {
+        display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px;
+        padding: 12px 16px; background: #fff; border-bottom: 1px solid #e2e8f0;
+      }
+      .da-kpi {
+        padding: 10px 6px; border-radius: 8px; text-align: center; cursor: pointer;
+        border: 2px solid transparent; transition: 0.15s;
+      }
+      .da-kpi:hover { opacity: 0.85; }
+      .da-kpi.active { border-color: #0f172a; }
+      .da-kpi b { display: block; font-size: 20px; }
+      .da-kpi span { font-size: 10.5px; text-transform: uppercase; font-weight: 600; }
+      .kpi-all { background: #f1f5f9; color: #0f172a; }
+      .kpi-puxou { background: #ccfbf1; color: #0f766e; }
+      .kpi-crit { background: #fee2e2; color: #b91c1c; }
+      .kpi-nota { background: #fef3c7; color: #b45309; }
+      .kpi-desc { background: #e0e7ff; color: #3730a3; }
+      .kpi-ok { background: #dcfce7; color: #15803d; }
+      .da-body { overflow-y: auto; flex: 1; padding: 0 16px 16px; }
+      .da-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+      .da-table th {
+        position: sticky; top: 0; background: #f8fafc; text-align: left;
+        padding: 8px; border-bottom: 2px solid #cbd5e1; font-size: 12px; z-index: 2;
+      }
+      .da-table td { padding: 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+      .da-badge {
+        display: inline-block; padding: 2px 7px; border-radius: 12px;
+        font-size: 11px; font-weight: 600; white-space: nowrap;
+      }
+      .b-crit { background: #fee2e2; color: #b91c1c; }
+      .b-nota { background: #fef3c7; color: #b45309; }
+      .b-desc { background: #e0e7ff; color: #3730a3; }
+      .b-ok { background: #dcfce7; color: #15803d; }
+      .b-self { background: #ccfbf1; color: #0f766e; }
+      .b-other { background: #ede9fe; color: #5b21b6; }
+      .b-none { background: #f1f5f9; color: #475569; }
+      .da-detail-row { display: none; background: #f8fafc; }
+      .da-detail-panel {
+        padding: 12px; border-left: 4px solid #2563eb; font-size: 12px; color: #334155;
+      }
+      .da-detail-grid {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;
+      }
+      .da-card {
+        background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px;
+      }
+      .da-card-title {
+        font-weight: 700; font-size: 11px; text-transform: uppercase;
+        color: #475569; margin-bottom: 6px;
+      }
+      .da-audit-table {
+        width: 100%; border-collapse: collapse; background: #fff;
+        border: 1px solid #e2e8f0; font-size: 11.5px;
+      }
+      .da-audit-table th {
+        background: #f1f5f9; padding: 6px 8px; border-bottom: 1px solid #cbd5e1;
+        position: static; font-size: 11px;
+      }
+      .da-audit-table td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; }
+      .da-change-item { margin-bottom: 3px; }
+      .da-old { color: #b91c1c; text-decoration: line-through; }
+      .da-new { color: #15803d; font-weight: 600; }
+      .da-status { padding: 10px 16px; font-size: 12px; color: #64748b; }
+    </style>
+
+    <div class="da-header">
+      <h3>Auditoria de Cases — Dynamics 365</h3>
+      <button class="da-close" id="da-close-btn">✕ Fechar</button>
+    </div>
+
+    <div class="da-controls">
+      <label>Data inicial: <input type="date" id="da-date" value="${hoje}"></label>
+      <button class="da-btn da-btn-sec" id="da-load-agents">Carregar Agentes</button>
+      <select id="da-agent" style="min-width: 220px;"><option value="">Selecione um agente...</option></select>
+      <button class="da-btn" id="da-run">Auditar Agente</button>
+      <button class="da-btn da-btn-sec" id="da-csv" style="margin-left:auto; display:none;">Exportar CSV</button>
+    </div>
+
+    <div class="da-kpis" id="da-kpis" style="display:none;">
+      <div class="da-kpi kpi-all active" data-filter="TODOS"><b id="k-all">0</b><span>Todos</span></div>
+      <div class="da-kpi kpi-puxou" data-filter="PUXOU"><b id="k-puxou">0</b><span>🙋 Puxou da Fila</span></div>
+      <div class="da-kpi kpi-crit" data-filter="CRITICO"><b id="k-crit">0</b><span>⚠️ Críticos</span></div>
+      <div class="da-kpi kpi-nota" data-filter="NOTA"><b id="k-nota">0</b><span>Com Nota</span></div>
+      <div class="da-kpi kpi-desc" data-filter="DESCARTE"><b id="k-desc">0</b><span>Descarte/Dup.</span></div>
+      <div class="da-kpi kpi-ok" data-filter="OK"><b id="k-ok">0</b><span>OK (Resp.)</span></div>
+    </div>
+
+    <div class="da-status" id="da-status">Clique em "Carregar Agentes" para listar quem fechou cases a partir da data escolhida.</div>
+    <div class="da-body" id="da-body"></div>
+  `;
+
+  document.body.appendChild(container);
+
+  const $ = (id) => document.getElementById(id);
+  $("da-close-btn").onclick = () => container.remove();
+
+  function montarUrlCase(id) {
+    const appParam = appId ? `appid=${appId}&` : "";
+    return `${window.location.origin}/main.aspx?${appParam}pagetype=entityrecord&etn=incident&id=${id}`;
+  }
+
+  function formatarValor(obj, key) {
+    const formatted = obj[`${key}@OData.Community.Display.V1.FormattedValue`];
+    if (formatted !== undefined) return formatted;
+    const val = obj[key];
+    if (val === null || val === undefined || val === "") return "(vazio)";
+    return String(val);
+  }
+
+  // Busca e processa o Audit History de um case
+  async function obterAuditoriaCase(caseId) {
+    try {
+      const target = encodeURIComponent(JSON.stringify({ "@odata.id": `incidents(${caseId})` }));
+      const res = await fetch(`${baseUrl}/RetrieveRecordChangeHistory(Target=@p1)?@p1=${target}`, {
+        headers: { Prefer: 'odata.include-annotations="OData.Community.Display.V1.FormattedValue"' }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      const data = await res.json();
+      const detalhes = data?.AuditDetailCollection?.AuditDetails || [];
+
+      const atribuicao = detalhes.find((item) => {
+        const newVal = item.NewValue || {};
+        if (!("_ownerid_value" in newVal)) return false;
+        return formatarValor(newVal, "_ownerid_value") === nomeAgenteAtual;
+      });
+
+      let puxouSozinho = false;
+      let origemTipo = "none";
+      let origemTexto = "Não identificado";
+
+      if (atribuicao) {
+        const quem = atribuicao.AuditRecord?.["_userid_value@OData.Community.Display.V1.FormattedValue"] || "Sistema";
+        const hora = atribuicao.AuditRecord?.createdon
+          ? new Date(atribuicao.AuditRecord.createdon).toLocaleTimeString("pt-BR")
+          : "";
+        if (quem === nomeAgenteAtual) {
+          puxouSozinho = true;
+          origemTipo = "self";
+          origemTexto = `🙋 Puxou (${hora})`;
+        } else {
+          origemTipo = "other";
+          origemTexto = `➡️ Por ${quem.split(" ")[0]} (${hora})`;
+        }
+      }
+
+      const nomesCampos = {
+        _ownerid_value: "Proprietário",
+        statuscode: "Status",
+        statecode: "Situação",
+        _subjectid_value: "Assunto",
+        cuk_emailstatus: "Status do E-mail",
+        cuk_resolvedatcustomerlevel: "Resolvido p/ Cliente",
+        prioritycode: "Prioridade"
+      };
+
+      const linhasHtml = detalhes.map((item) => {
+        const rec = item.AuditRecord || {};
+        const usuario = rec["_userid_value@OData.Community.Display.V1.FormattedValue"] || "Sistema";
+        const acao = rec["action@OData.Community.Display.V1.FormattedValue"]
+          || rec["operation@OData.Community.Display.V1.FormattedValue"]
+          || "Alteração";
+        const dataHora = rec.createdon ? new Date(rec.createdon).toLocaleString("pt-BR") : "-";
+
+        if (acao === "Create") {
+          return `<tr><td style="white-space:nowrap;">${dataHora}</td><td>Sistema</td><td><b>Criação</b></td><td><em>Case criado na fila</em></td></tr>`;
+        }
+
+        const oldVal = item.OldValue || {};
+        const newVal = item.NewValue || {};
+        const ehRobo = usuario.startsWith("# svc_") || usuario === "Sistema";
+        if (ehRobo && !("cuk_emailstatus" in newVal)) return "";
+
+        const campos = new Set([
+          ...Object.keys(oldVal).filter((k) => !k.includes("@") && k !== "incidentid"),
+          ...Object.keys(newVal).filter((k) => !k.includes("@") && k !== "incidentid")
+        ]);
+
+        const mudancasHtml = Array.from(campos)
+          .filter((c) => !ehRobo || c === "cuk_emailstatus")
+          .map((campo) => {
+            const label = nomesCampos[campo] || campo;
+            const de = formatarValor(oldVal, campo);
+            const para = formatarValor(newVal, campo);
+            return `<div class="da-change-item"><b>${label}:</b> <span class="da-old">${de}</span> → <span class="da-new">${para}</span></div>`;
+          }).join("");
+
+        if (!mudancasHtml) return "";
+
+        return `
+          <tr>
+            <td style="white-space:nowrap;">${dataHora}</td>
+            <td>${ehRobo ? "Sistema" : `<b>${usuario}</b>`}</td>
+            <td>${acao}</td>
+            <td>${mudancasHtml}</td>
+          </tr>
+        `;
+      }).filter(Boolean).join("");
+
+      const auditHtml = `
+        <table class="da-audit-table">
+          <thead>
+            <tr><th>Data/Hora</th><th>Usuário</th><th>Ação</th><th>Alterações (De → Para)</th></tr>
+          </thead>
+          <tbody>${linhasHtml}</tbody>
+        </table>
+      `;
+
+      return { puxouSozinho, origemTipo, origemTexto, auditHtml };
+    } catch (err) {
+      return {
+        puxouSozinho: false,
+        origemTipo: "none",
+        origemTexto: "Erro histórico",
+        auditHtml: `<span style="color:#b91c1c;">Erro ao carregar Audit History: ${err.message}</span>`
+      };
+    }
+  }
+
+  async function carregarAgentes() {
+    const data = $("da-date").value;
+    $("da-status").textContent = "Buscando cases resolvidos no Dynamics...";
+    try {
+      const res = await fetch(
+        `${baseUrl}/incidents?$select=incidentid,ticketnumber,title,createdon,modifiedon,_ownerid_value` +
+        `&$filter=statecode eq 1 and createdon ge ${data}T00:00:00Z&$orderby=modifiedon desc`,
+        { headers: { Prefer: 'odata.include-annotations="OData.Community.Display.V1.FormattedValue"' } }
+      );
+      const json = await res.json();
+      casosDia = json.value || [];
+
+      const contagem = {};
+      casosDia.forEach((c) => {
+        const id = c._ownerid_value;
+        const nome = c["_ownerid_value@OData.Community.Display.V1.FormattedValue"] || "Desconhecido";
+        if (!contagem[id]) contagem[id] = { nome, qtd: 0 };
+        contagem[id].qtd++;
+      });
+
+      const select = $("da-agent");
+      select.innerHTML = `<option value="">Selecione um agente...</option>` +
+        Object.entries(contagem)
+          .sort((a, b) => b[1].qtd - a[1].qtd)
+          .map(([id, info]) => `<option value="${id}" data-nome="${info.nome}">${info.nome} (${info.qtd} cases)</option>`)
+          .join("");
+
+      $("da-status").textContent = `${casosDia.length} cases resolvidos encontrados. Selecione um agente e clique em "Auditar Agente".`;
+    } catch (err) {
+      $("da-status").textContent = "Erro ao buscar dados: " + err.message;
+    }
+  }
+
+  async function auditarAgente() {
+    const select = $("da-agent");
+    const userId = select.value;
+    if (!userId) return alert("Selecione um agente primeiro.");
+
+    nomeAgenteAtual = select.options[select.selectedIndex].dataset.nome || "";
+    const casosAgente = casosDia.filter((c) => c._ownerid_value === userId);
+    $("da-body").innerHTML = "";
+    $("da-kpis").style.display = "none";
+
+    const resultados = [];
+    const tamanhoLote = 5;
+
+    for (let i = 0; i < casosAgente.length; i += tamanhoLote) {
+      const lote = casosAgente.slice(i, i + tamanhoLote);
+      $("da-status").textContent = `Auditando ${Math.min(i + tamanhoLote, casosAgente.length)} de ${casosAgente.length} cases (e-mails, notas e histórico)...`;
+
+      const parciais = await Promise.all(lote.map(async (c) => {
+        const [emailRes, noteRes, auditInfo] = await Promise.all([
+          fetch(`${baseUrl}/emails?$select=directioncode,sender,description&$filter=_regardingobjectid_value eq ${c.incidentid}`),
+          fetch(`${baseUrl}/annotations?$select=notetext&$filter=_objectid_value eq ${c.incidentid}`),
+          obterAuditoriaCase(c.incidentid)
+        ]);
+
+        const emails = (await emailRes.json()).value || [];
+        const notes = (await noteRes.json()).value || [];
+
+        const rec = emails.filter((e) => e.directioncode === false).length;
+        const env = emails.filter((e) => e.directioncode === true).length;
+        const minutos = Math.round((new Date(c.modifiedon) - new Date(c.createdon)) / 60000);
+
+        const primeiroEmail = emails.find((e) => e.directioncode === false) || emails[0];
+        const trecho = primeiroEmail?.description
+          ? primeiroEmail.description.replace(/<[^>]*>?/gm, " ").replace(/\s+/g, " ").trim().slice(0, 260)
+          : "Sem conteúdo de e-mail.";
+
+        return {
+          id: c.incidentid,
+          caseNum: c.ticketnumber,
+          titulo: c.title || "",
+          fechado: new Date(c.modifiedon).toLocaleTimeString("pt-BR"),
+          minutos,
+          rec,
+          env,
+          notasQtd: notes.length,
+          notasTexto: notes.map((n) => n.notetext).join(" | ") || "Nenhuma nota interna.",
+          remetente: primeiroEmail?.sender || "N/A",
+          trecho,
+          ...auditInfo
+        };
+      }));
+
+      resultados.push(...parciais);
+    }
+
+    const titulosRespondidos = new Set(
+      resultados.filter((r) => r.env > 0).map((r) => r.titulo.trim().toLowerCase())
+    );
+
+    dadosAuditados = resultados.map((r) => {
+      let status = "OK";
+      let motivo = "Respondido";
+
+      if (r.env === 0) {
+        if (titulosRespondidos.has(r.titulo.trim().toLowerCase())) {
+          status = "DESCARTE";
+          motivo = "Duplicado de case respondido";
+        } else if (regexDescarte.test(r.titulo)) {
+          status = "DESCARTE";
+          motivo = "Descarte provável";
+        } else if (r.notasQtd > 0) {
+          status = "NOTA";
+          motivo = "Sem e-mail, mas tem nota";
+        } else {
+          status = "CRITICO";
+          motivo = "⚠️ Sem resposta e sem nota";
+        }
+      }
+      return { ...r, status, motivo };
+    });
+
+    atualizarKPIs();
+    filtroAtual = "TODOS";
+    document.querySelectorAll(".da-kpi").forEach((k) => k.classList.remove("active"));
+    document.querySelector('.da-kpi[data-filter="TODOS"]').classList.add("active");
+    renderizarTabela();
+    $("da-kpis").style.display = "grid";
+    $("da-csv").style.display = "inline-block";
+    $("da-status").textContent = `Auditoria concluída. Use a guia "🙋 Puxou da Fila" para ver só os cases que o agente puxou sozinho.`;
+  }
+
+  function atualizarKPIs() {
+    $("k-all").textContent = dadosAuditados.length;
+    $("k-puxou").textContent = dadosAuditados.filter((d) => d.puxouSozinho).length;
+    $("k-crit").textContent = dadosAuditados.filter((d) => d.status === "CRITICO").length;
+    $("k-nota").textContent = dadosAuditados.filter((d) => d.status === "NOTA").length;
+    $("k-desc").textContent = dadosAuditados.filter((d) => d.status === "DESCARTE").length;
+    $("k-ok").textContent = dadosAuditados.filter((d) => d.status === "OK").length;
+  }
+
+  function renderizarTabela() {
+    let lista = dadosAuditados;
+    if (filtroAtual === "PUXOU") {
+      lista = dadosAuditados.filter((d) => d.puxouSozinho);
+    } else if (filtroAtual !== "TODOS") {
+      lista = dadosAuditados.filter((d) => d.status === filtroAtual);
+    }
+
+    const badgeClass = { CRITICO: "b-crit", NOTA: "b-nota", DESCARTE: "b-desc", OK: "b-ok" };
+    const origClass = { self: "b-self", other: "b-other", none: "b-none" };
+
+    if (!lista.length) {
+      $("da-body").innerHTML = `<div style="padding:20px; text-align:center; color:#64748b;">Nenhum case encontrado nesta guia.</div>`;
+      return;
+    }
+
+    $("da-body").innerHTML = `
+      <table class="da-table">
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th>Título</th>
+            <th>Origem</th>
+            <th>Fechado</th>
+            <th>Rec/Env/Notas</th>
+            <th>Classificação</th>
+            <th>Ações</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${lista.map((d, i) => `
+            <tr>
+              <td style="font-weight:600; white-space:nowrap;">${d.caseNum}</td>
+              <td>${d.titulo.slice(0, 45)}</td>
+              <td><span class="da-badge ${origClass[d.origemTipo]}">${d.origemTexto}</span></td>
+              <td style="white-space:nowrap;">${d.fechado}</td>
+              <td>${d.rec} / ${d.env} / ${d.notasQtd}</td>
+              <td><span class="da-badge ${badgeClass[d.status]}">${d.motivo}</span></td>
+              <td>
+                <div class="da-actions">
+                  <button class="da-btn da-btn-sec da-btn-sm da-toggle-det" data-idx="${i}">Detalhes</button>
+                  <a class="da-btn da-btn-sm" target="_blank" href="${montarUrlCase(d.id)}">Abrir ↗</a>
+                </div>
+              </td>
+            </tr>
+            <tr class="da-detail-row" id="det-row-${i}">
+              <td colspan="7">
+                <div class="da-detail-panel">
+                  <div class="da-detail-grid">
+                    <div class="da-card">
+                      <div class="da-card-title">Resumo do E-mail</div>
+                      <b>Remetente:</b> ${d.remetente}<br>
+                      <b>Trecho:</b> ${d.trecho}
+                    </div>
+                    <div class="da-card">
+                      <div class="da-card-title">Anotações Internas</div>
+                      ${d.notasTexto}
+                    </div>
+                  </div>
+                  <div class="da-card">
+                    <div class="da-card-title">Histórico de Auditoria (Audit History)</div>
+                    ${d.auditHtml}
+                  </div>
+                </div>
+              </td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+
+    document.querySelectorAll(".da-toggle-det").forEach((btn) => {
+      btn.onclick = () => {
+        const row = $(`det-row-${btn.dataset.idx}`);
+        row.style.display = row.style.display === "table-row" ? "none" : "table-row";
+      };
+    });
+  }
+
+  $("da-csv").onclick = () => {
+    const sep = ";";
+    const header = ["Case", "Titulo", "Origem", "Fechado", "Tempo(min)", "Recebidos", "Enviados", "Notas", "Classificacao", "Remetente", "NotasTexto"].join(sep);
+    const rows = dadosAuditados.map((d) =>
+      [d.caseNum, d.titulo, d.origemTexto, d.fechado, d.minutos, d.rec, d.env, d.notasQtd, d.motivo, d.remetente, d.notasTexto]
+        .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(sep)
+    );
+    const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `auditoria_${nomeAgenteAtual.replace(/\s+/g, "_")}_${$("da-date").value}.csv`;
+    a.click();
+  };
+
+  document.querySelectorAll(".da-kpi").forEach((el) => {
+    el.onclick = () => {
+      document.querySelectorAll(".da-kpi").forEach((k) => k.classList.remove("active"));
+      el.classList.add("active");
+      filtroAtual = el.dataset.filter;
+      renderizarTabela();
+    };
+  });
+
+  $("da-load-agents").onclick = carregarAgentes;
+  $("da-run").onclick = auditarAgente;
+
+  carregarAgentes();
+})();
