@@ -1,0 +1,492 @@
+(async function () {
+    if (!window.Xrm?.WebApi) {
+        alert("Xrm.WebApi não disponível neste contexto.");
+        return;
+    }
+
+    // 1. Limpeza prévia
+    document.getElementById("fg-hp-overlay")?.remove();
+    document.getElementById("fg-hp-style")?.remove();
+    document.getElementById("fg-hp-minimized")?.remove();
+
+    const CAMPO_BPCS = "cuk_mdmexternalid";
+    const CAMPO_HIGH_POTENTIAL = "ess_highpotentialcustomer";
+
+    const BPCS_INICIAIS = [
+        "35016556", "35016381", "35016326", "35014279", "35016266", "35013463", "35015594", "35016235",
+        "35016213", "35014731", "35015866", "35015758", "35015631", "35015534", "35015029", "35014942",
+        "35014853", "35014778", "35014071", "35013977", "35028880", "35013662", "35014367", "35013191",
+        "35003589", "35015031", "35013048", "35012956", "35012704", "35012695", "35012540", "35012425",
+        "35011880", "35011287", "35011277", "35011160", "35010785", "35010829", "35004482", "35002699",
+        "35000626", "35005792", "35016328", "35010636", "35010544", "35034401", "35033140", "35029415",
+        "35029100", "35022660", "35009811", "35009730", "35009641", "35008330", "35007750", "35007290",
+        "35006925", "35006840", "35006403", "35005515", "35004351", "35004315", "35002144", "35000718",
+        "35000490", "35000431", "35010323", "35005105", "35001963", "35000554", "35007619", "35038829",
+        "35007957", "35007620", "35005982", "35005299", "35008345", "35001317", "35029034", "35028765",
+        "35006392"
+    ];
+
+    // Estado
+    let valorAlvo = true;   // true = YES, false = NO
+    let dryRun = true;      // true = Teste, false = Produção
+    let executando = false;
+    let pausado = false;
+    let cancelar = false;
+    let logResultados = [];
+    let filtroStatus = "ALL";
+    let modoAtualExecucao = { dryRun: true, valorAlvo: true };
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const eh = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+    const parseIds = (texto) => {
+        const tokens = String(texto || "")
+            .split(/[\s,;\t\r\n]+/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+        return Array.from(new Set(tokens));
+    };
+
+    // 2. CSS
+    const style = document.createElement("style");
+    style.id = "fg-hp-style";
+    style.innerHTML = `
+        #fg-hp-overlay { position: fixed; inset: 0; z-index: 999998; background: rgba(0,0,0,0.6); display: flex; justify-content: center; align-items: center; font-family: "Segoe UI", Arial, sans-serif; }
+        #fg-hp-modal { width: 92vw; max-width: 1260px; height: 88vh; background: #fff; border-radius: 12px; display: flex; overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.4); position: relative; }
+        #fg-hp-fechar { position: absolute; right: 16px; top: 14px; background: transparent; border: none; font-size: 22px; cursor: pointer; color: #6b7280; z-index: 10; }
+        #fg-hp-minimizar { position: absolute; right: 48px; top: 4px; background: transparent; border: none; font-size: 26px; cursor: pointer; color: #6b7280; z-index: 10; font-weight: bold; }
+        #fg-hp-minimized { position: fixed; bottom: 25px; right: 25px; background: #106ebe; color: #fff; border: none; padding: 12px 20px; border-radius: 30px; font-family: "Segoe UI", sans-serif; font-size: 14px; font-weight: bold; cursor: pointer; z-index: 999999; box-shadow: 0 4px 15px rgba(0,0,0,0.3); display: none; align-items: center; }
+
+        #fg-hp-left { width: 410px; background: #f9fafb; border-right: 1px solid #e5e7eb; padding: 20px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; overflow-y: auto; }
+        .fg-hp-title { font-size: 18px; font-weight: 700; color: #111827; padding-right: 55px; }
+        .fg-hp-label { font-size: 11px; font-weight: 700; color: #4b5563; text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; }
+
+        .fg-seg-group { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .fg-seg-btn { padding: 10px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; color: #374151; font-weight: 700; font-size: 13px; cursor: pointer; transition: 0.15s; }
+        .fg-seg-btn.active-yes { background: #047857; color: #fff; border-color: #047857; }
+        .fg-seg-btn.active-no { background: #374151; color: #fff; border-color: #374151; }
+        .fg-seg-btn.active-dry { background: #106ebe; color: #fff; border-color: #106ebe; }
+        .fg-seg-btn.active-prod { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+
+        .fg-alert-prod { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; padding: 9px 11px; border-radius: 8px; font-size: 12px; font-weight: 600; display: none; }
+        .fg-alert-prod.show { display: block; }
+
+        #fg-hp-ids { width: 100%; min-height: 185px; flex: 1; resize: vertical; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px; font-size: 12px; font-family: Consolas, monospace; box-sizing: border-box; background: #fff; }
+
+        .fg-hp-actions { display: flex; flex-direction: column; gap: 8px; }
+        .fg-hp-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .fg-hp-btn { padding: 11px 14px; border: none; border-radius: 8px; font-weight: 700; font-size: 12px; text-transform: uppercase; cursor: pointer; color: #fff; }
+        .fg-hp-btn:disabled { background: #9ca3af !important; cursor: not-allowed; }
+        .btn-run { background: #106ebe; }
+        .btn-run.prod { background: #b91c1c; }
+        .btn-pause { background: #d97706; }
+        .btn-stop { background: #4b5563; }
+        .btn-sec { background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; text-transform: none; padding: 6px 10px; font-size: 11px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+
+        #fg-hp-right { flex: 1; padding: 22px 26px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; background: #fff; }
+        .fg-progress-wrap { background: #f3f4f6; border-radius: 999px; height: 12px; overflow: hidden; }
+        .fg-progress-bar { height: 100%; width: 0%; background: #106ebe; transition: width 0.2s; }
+        .fg-progress-bar.prod { background: #b91c1c; }
+
+        .fg-kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+        .fg-kpi { border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 10px; background: #f9fafb; cursor: pointer; text-align: left; }
+        .fg-kpi.active { border-color: #106ebe; background: #eff6ff; }
+        .fg-kpi-num { font-size: 18px; font-weight: 700; color: #111827; }
+        .fg-kpi-lbl { font-size: 10px; color: #6b7280; text-transform: uppercase; font-weight: 700; }
+
+        .fg-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .fg-table-wrap { flex: 1; overflow: auto; border: 1px solid #e5e7eb; border-radius: 8px; }
+        table.fg-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        table.fg-table th { position: sticky; top: 0; background: #f9fafb; border-bottom: 1px solid #e5e7eb; padding: 9px 10px; text-align: left; color: #374151; }
+        table.fg-table td { border-bottom: 1px solid #f3f4f6; padding: 8px 10px; color: #1f2937; }
+        .badge { padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; display: inline-block; }
+        .b-sim { background: #dbeafe; color: #1d4ed8; }
+        .b-ok { background: #d1fae5; color: #047857; }
+        .b-eq { background: #f3f4f6; color: #374151; }
+        .b-nf { background: #fef3c7; color: #92400e; }
+        .b-dup { background: #ede9fe; color: #5b21b6; }
+        .b-err { background: #fee2e2; color: #b91c1c; }
+        .link-crm { color: #106ebe; text-decoration: underline; cursor: pointer; font-weight: 600; background: none; border: none; font-size: 11px; }
+    `;
+    document.head.appendChild(style);
+
+    // 3. HTML
+    const overlay = document.createElement("div");
+    overlay.id = "fg-hp-overlay";
+    overlay.innerHTML = `
+        <div id="fg-hp-modal">
+            <button id="fg-hp-minimizar" title="Minimizar">_</button>
+            <button id="fg-hp-fechar" title="Fechar">✖</button>
+
+            <div id="fg-hp-left">
+                <div class="fg-hp-title">High Potential Customer (Batch)</div>
+
+                <div>
+                    <div class="fg-hp-label"><span>1. Valor alvo (ess_highpotentialcustomer)</span></div>
+                    <div class="fg-seg-group" style="margin-top:6px;">
+                        <button type="button" id="btn-yes" class="fg-seg-btn active-yes">YES (true)</button>
+                        <button type="button" id="btn-no" class="fg-seg-btn">NO (false)</button>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="fg-hp-label"><span>2. Modo de execução</span></div>
+                    <div class="fg-seg-group" style="margin-top:6px;">
+                        <button type="button" id="btn-dry" class="fg-seg-btn active-dry">TESTE (DRY_RUN = true)</button>
+                        <button type="button" id="btn-prod" class="fg-seg-btn">PRODUÇÃO (GRAVAR)</button>
+                    </div>
+                    <div id="fg-alert-prod" class="fg-alert-prod" style="margin-top:8px;">
+                        Atenção: em PRODUÇÃO, as contas correspondentes serão alteradas de fato no CRM.
+                    </div>
+                </div>
+
+                <div style="display:flex; flex-direction:column; flex:1; min-height:180px;">
+                    <div class="fg-hp-label">
+                        <span>3. IDs BPCS (<span id="fg-count-ids">0</span> únicos)</span>
+                        <div style="display:flex; gap:6px;">
+                            <button type="button" id="btn-load-sample" class="btn-sec">Carregar 81 IDs</button>
+                            <button type="button" id="btn-clear-ids" class="btn-sec">Limpar</button>
+                        </div>
+                    </div>
+                    <textarea id="fg-hp-ids" style="margin-top:6px;" placeholder="Cole os IDs BPCS separados por linha, vírgula ou espaço..."></textarea>
+                </div>
+
+                <div class="fg-hp-actions">
+                    <button type="button" id="btn-executar" class="fg-hp-btn btn-run">Executar Simulação</button>
+                    <div class="fg-hp-row">
+                        <button type="button" id="btn-pausar" class="fg-hp-btn btn-pause" disabled>Pausar</button>
+                        <button type="button" id="btn-cancelar" class="fg-hp-btn btn-stop" disabled>Cancelar</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="fg-hp-right">
+                <div class="fg-toolbar">
+                    <div id="fg-status-text" style="font-size:13px; font-weight:700; color:#111827;">Pronto para iniciar.</div>
+                    <div style="display:flex; gap:8px;">
+                        <button type="button" id="btn-csv" class="btn-sec" disabled>Baixar CSV</button>
+                    </div>
+                </div>
+
+                <div class="fg-progress-wrap">
+                    <div id="fg-progress-bar" class="fg-progress-bar"></div>
+                </div>
+
+                <div class="fg-kpis" id="fg-kpis"></div>
+
+                <div class="fg-table-wrap">
+                    <table class="fg-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>BPCS</th>
+                                <th>Conta</th>
+                                <th>Antes</th>
+                                <th>Alvo</th>
+                                <th>Status</th>
+                                <th>Detalhe / Ação</th>
+                            </tr>
+                        </thead>
+                        <tbody id="fg-tbody">
+                            <tr><td colspan="7" style="text-align:center; color:#6b7280; padding:24px;">Nenhum processamento executado ainda.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const btnMin = document.createElement("button");
+    btnMin.id = "fg-hp-minimized";
+    btnMin.textContent = "⚡ Restaurar High Potential";
+    document.body.appendChild(btnMin);
+
+    // Refs
+    const idsTextarea = document.getElementById("fg-hp-ids");
+    const countIdsEl = document.getElementById("fg-count-ids");
+    const btnYes = document.getElementById("btn-yes");
+    const btnNo = document.getElementById("btn-no");
+    const btnDry = document.getElementById("btn-dry");
+    const btnProd = document.getElementById("btn-prod");
+    const alertProd = document.getElementById("fg-alert-prod");
+    const btnExecutar = document.getElementById("btn-executar");
+    const btnPausar = document.getElementById("btn-pausar");
+    const btnCancelar = document.getElementById("btn-cancelar");
+    const btnCsv = document.getElementById("btn-csv");
+    const statusText = document.getElementById("fg-status-text");
+    const progressBar = document.getElementById("fg-progress-bar");
+    const tbody = document.getElementById("fg-tbody");
+    const kpisEl = document.getElementById("fg-kpis");
+
+    idsTextarea.value = BPCS_INICIAIS.join("\n");
+
+    const atualizarContador = () => {
+        countIdsEl.textContent = String(parseIds(idsTextarea.value).length);
+    };
+
+    const syncUI = () => {
+        btnYes.className = "fg-seg-btn" + (valorAlvo ? " active-yes" : "");
+        btnNo.className = "fg-seg-btn" + (!valorAlvo ? " active-no" : "");
+
+        btnDry.className = "fg-seg-btn" + (dryRun ? " active-dry" : "");
+        btnProd.className = "fg-seg-btn" + (!dryRun ? " active-prod" : "");
+        alertProd.classList.toggle("show", !dryRun);
+
+        btnExecutar.className = "fg-hp-btn btn-run" + (!dryRun ? " prod" : "");
+        progressBar.className = "fg-progress-bar" + (!dryRun ? " prod" : "");
+
+        const alvoLabel = valorAlvo ? "YES" : "NO";
+        btnExecutar.textContent = dryRun
+            ? `Executar Simulação (${alvoLabel})`
+            : `Gravar em Produção (${alvoLabel})`;
+
+        btnExecutar.disabled = executando;
+        btnPausar.disabled = !executando;
+        btnCancelar.disabled = !executando;
+        idsTextarea.disabled = executando;
+        btnYes.disabled = executando;
+        btnNo.disabled = executando;
+        btnDry.disabled = executando;
+        btnProd.disabled = executando;
+        btnCsv.disabled = executando || logResultados.length === 0;
+    };
+
+    const badgeClass = (status) => {
+        if (status === "SIMULADO_OK") return "b-sim";
+        if (status === "ATUALIZADO") return "b-ok";
+        if (status.startsWith("JA_ESTA_")) return "b-eq";
+        if (status === "NAO_ENCONTRADO") return "b-nf";
+        if (status.startsWith("DUPLICADO_")) return "b-dup";
+        return "b-err";
+    };
+
+    const renderKpisAndTable = () => {
+        const counts = logResultados.reduce((acc, r) => {
+            acc[r.status] = (acc[r.status] || 0) + 1;
+            return acc;
+        }, {});
+
+        const defs = [
+            { key: "ALL", label: "Total", val: logResultados.length },
+            { key: "SIMULADO_OK", label: "Simulado", val: counts.SIMULADO_OK || 0 },
+            { key: "ATUALIZADO", label: "Atualizado", val: counts.ATUALIZADO || 0 },
+            { key: "JA_ESTA", label: "Já igual", val: (counts.JA_ESTA_YES || 0) + (counts.JA_ESTA_NO || 0) },
+            { key: "NAO_ENCONTRADO", label: "Não achado", val: counts.NAO_ENCONTRADO || 0 },
+            { key: "ERRO_DUP", label: "Dup / Erro", val: Object.entries(counts).filter(([k]) => k.startsWith("DUPLICADO_") || k === "ERRO").reduce((s, [, v]) => s + v, 0) }
+        ];
+
+        kpisEl.innerHTML = defs.map((d) => `
+            <button type="button" class="fg-kpi ${filtroStatus === d.key ? "active" : ""}" data-k="${d.key}">
+                <div class="fg-kpi-num">${d.val}</div>
+                <div class="fg-kpi-lbl">${d.label}</div>
+            </button>
+        `).join("");
+
+        kpisEl.querySelectorAll(".fg-kpi").forEach((el) => {
+            el.onclick = () => {
+                filtroStatus = el.dataset.k;
+                renderKpisAndTable();
+            };
+        });
+
+        const rows = logResultados.filter((r) => {
+            if (filtroStatus === "ALL") return true;
+            if (filtroStatus === "JA_ESTA") return r.status.startsWith("JA_ESTA_");
+            if (filtroStatus === "ERRO_DUP") return r.status.startsWith("DUPLICADO_") || r.status === "ERRO";
+            return r.status === filtroStatus;
+        });
+
+        if (!rows.length) {
+            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:#6b7280; padding:20px;">Nenhum registro neste filtro.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = rows.map((r) => {
+            const acao = r.id
+                ? `<button type="button" class="link-crm" data-id="${eh(r.id)}">Abrir conta ↗</button>`
+                : eh(r.ids || r.erro || "-");
+            return `
+                <tr>
+                    <td>${r.idx}</td>
+                    <td><strong>${eh(r.bpcs)}</strong></td>
+                    <td>${eh(r.nome || "-")}</td>
+                    <td>${r.antes === undefined ? "-" : (r.antes ? "YES" : "NO")}</td>
+                    <td>${r.depois === undefined ? "-" : (r.depois ? "YES" : "NO")}</td>
+                    <td><span class="badge ${badgeClass(r.status)}">${eh(r.status)}</span></td>
+                    <td>${acao}</td>
+                </tr>
+            `;
+        }).join("");
+
+        tbody.querySelectorAll(".link-crm").forEach((btn) => {
+            btn.onclick = () => {
+                Xrm.Navigation.openForm({ entityName: "account", entityId: btn.dataset.id });
+            };
+        });
+    };
+
+    const exportarCsv = (log, dryRunFlag, alvoFlag) => {
+        const cols = ["idx", "bpcs", "nome", "id", "antes", "depois", "alvo", "status", "ids", "erro"];
+        const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+        const csv = [cols.join(";"), ...log.map((r) => cols.map((c) => esc(r[c])).join(";"))].join("\r\n");
+        const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `log_high_potential_${alvoFlag ? "YES" : "NO"}_${dryRunFlag ? "dryrun" : "aplicado"}_${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+    };
+
+    // Eventos UI
+    btnYes.onclick = () => { valorAlvo = true; syncUI(); };
+    btnNo.onclick = () => { valorAlvo = false; syncUI(); };
+    btnDry.onclick = () => { dryRun = true; syncUI(); };
+    btnProd.onclick = () => { dryRun = false; syncUI(); };
+    idsTextarea.oninput = atualizarContador;
+    document.getElementById("btn-load-sample").onclick = () => { idsTextarea.value = BPCS_INICIAIS.join("\n"); atualizarContador(); };
+    document.getElementById("btn-clear-ids").onclick = () => { idsTextarea.value = ""; atualizarContador(); };
+
+    btnMin.onclick = () => { overlay.style.display = "flex"; btnMin.style.display = "none"; };
+    document.getElementById("fg-hp-minimizar").onclick = () => { overlay.style.display = "none"; btnMin.style.display = "flex"; };
+    document.getElementById("fg-hp-fechar").onclick = () => {
+        cancelar = true;
+        overlay.remove();
+        style.remove();
+        btnMin.remove();
+    };
+
+    btnPausar.onclick = () => {
+        pausado = !pausado;
+        btnPausar.textContent = pausado ? "Retomar" : "Pausar";
+        statusText.textContent = pausado ? "Execução pausada." : "Retomando...";
+    };
+
+    btnCancelar.onclick = () => {
+        cancelar = true;
+        pausado = false;
+        statusText.textContent = "Cancelando...";
+    };
+
+    btnCsv.onclick = () => exportarCsv(logResultados, modoAtualExecucao.dryRun, modoAtualExecucao.valorAlvo);
+
+    btnExecutar.onclick = async () => {
+        const bpcsLista = parseIds(idsTextarea.value);
+        if (!bpcsLista.length) {
+            alert("Cole ao menos um ID BPCS.");
+            return;
+        }
+
+        if (!dryRun) {
+            const ok = confirm(
+                `CONFIRMAÇÃO DE PRODUÇÃO\n\n` +
+                `Campo: ${CAMPO_HIGH_POTENTIAL}\n` +
+                `Novo valor: ${valorAlvo ? "YES (true)" : "NO (false)"}\n` +
+                `BPCS únicos: ${bpcsLista.length}\n\n` +
+                `Deseja realmente gravar no CRM?`
+            );
+            if (!ok) return;
+        }
+
+        executando = true;
+        pausado = false;
+        cancelar = false;
+        filtroStatus = "ALL";
+        logResultados = [];
+        modoAtualExecucao = { dryRun, valorAlvo };
+        syncUI();
+        renderKpisAndTable();
+
+        const statusIgual = valorAlvo ? "JA_ESTA_YES" : "JA_ESTA_NO";
+
+        for (let i = 0; i < bpcsLista.length; i++) {
+            while (pausado && !cancelar) {
+                await sleep(200);
+            }
+            if (cancelar) break;
+
+            const bpcs = bpcsLista[i];
+            const safeBpcs = bpcs.replace(/'/g, "''");
+            progressBar.style.width = `${Math.round(((i) / bpcsLista.length) * 100)}%`;
+            statusText.textContent = `Processando ${i + 1}/${bpcsLista.length} (${bpcs}) • ${dryRun ? "TESTE" : "PRODUÇÃO"} • ${valorAlvo ? "YES" : "NO"}`;
+
+            try {
+                const query = `?$select=accountid,name,${CAMPO_BPCS},${CAMPO_HIGH_POTENTIAL}&$filter=${CAMPO_BPCS} eq '${safeBpcs}'`;
+                const res = await Xrm.WebApi.retrieveMultipleRecords("account", query);
+
+                if (res.entities.length === 0) {
+                    logResultados.push({ idx: i + 1, bpcs, alvo: valorAlvo, status: "NAO_ENCONTRADO" });
+                } else if (res.entities.length > 1) {
+                    logResultados.push({
+                        idx: i + 1,
+                        bpcs,
+                        alvo: valorAlvo,
+                        ids: res.entities.map((e) => e.accountid).join(" | "),
+                        status: `DUPLICADO_${res.entities.length}`
+                    });
+                } else {
+                    const acc = res.entities[0];
+                    const atual = Boolean(acc[CAMPO_HIGH_POTENTIAL]);
+
+                    if (atual === valorAlvo) {
+                        logResultados.push({
+                            idx: i + 1,
+                            bpcs,
+                            nome: acc.name,
+                            id: acc.accountid,
+                            antes: atual,
+                            depois: valorAlvo,
+                            alvo: valorAlvo,
+                            status: statusIgual
+                        });
+                    } else {
+                        if (!dryRun) {
+                            await Xrm.WebApi.updateRecord("account", acc.accountid, {
+                                [CAMPO_HIGH_POTENTIAL]: valorAlvo
+                            });
+                        }
+                        logResultados.push({
+                            idx: i + 1,
+                            bpcs,
+                            nome: acc.name,
+                            id: acc.accountid,
+                            antes: atual,
+                            depois: valorAlvo,
+                            alvo: valorAlvo,
+                            status: dryRun ? "SIMULADO_OK" : "ATUALIZADO"
+                        });
+                    }
+                }
+            } catch (err) {
+                logResultados.push({
+                    idx: i + 1,
+                    bpcs,
+                    alvo: valorAlvo,
+                    status: "ERRO",
+                    erro: err?.message || String(err)
+                });
+            }
+
+            renderKpisAndTable();
+            await sleep(120);
+        }
+
+        progressBar.style.width = "100%";
+        window.__logHighPotential = logResultados;
+        executando = false;
+        pausado = false;
+        btnPausar.textContent = "Pausar";
+        syncUI();
+
+        statusText.textContent = cancelar
+            ? `Cancelado após ${logResultados.length}/${bpcsLista.length} registros.`
+            : `Concluído: ${logResultados.length} BPCS processados (${dryRun ? "TESTE" : "PRODUÇÃO"}).`;
+
+        if (logResultados.length > 0 && !cancelar) {
+            exportarCsv(logResultados, dryRun, valorAlvo);
+        }
+    };
+
+    atualizarContador();
+    syncUI();
+    renderKpisAndTable();
+})();
